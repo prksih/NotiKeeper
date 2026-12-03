@@ -1,95 +1,72 @@
 package priv.d2611.notikeeper
 
+import android.app.Notification
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
 import priv.d2611.notikeeper.model.NotificationData
 
 class NotificationCaptureService : NotificationListenerService() {
-    companion object {
-        private const val TAG = "NotiKeeper"
-
-        @Volatile
-        var currentNotifications: List<NotificationData> = emptyList()
-            private set
-
-        @Volatile
-        private var serviceInstance: NotificationCaptureService? = null
-
-        fun isNotificationActiveNow(key: String): Boolean {
-            return serviceInstance?.isNotificationActive(key) == true
-        }
-    }
+    private var session: NotificationRepository.Session? = null
 
     override fun onListenerConnected() {
         super.onListenerConnected()
-        refreshActiveNotifications()
-        serviceInstance = this
-        Log.d(TAG, "Notification Listener connected")
+        val connected = NotificationRepository.Session(::readActive)
+        session = connected
+        NotificationRepository.connect(connected)
+    }
+
+    override fun onListenerDisconnected() {
+        disconnect()
+        super.onListenerDisconnected()
+    }
+
+    override fun onDestroy() {
+        disconnect()
+        super.onDestroy()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        super.onNotificationPosted(sbn)
-        refreshActiveNotifications()
+        if (sbn.packageName != packageName) refresh()
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
-        super.onNotificationRemoved(sbn)
-
-        if (sbn?.packageName == packageName &&
-            sbn.id == NotificationManagerHelper.NOTIFICATION_ID
-        ) {
-            Log.d(TAG, "NotiKeeper 상시 알림 삭제 감지")
-            NotificationManagerHelper.showPersistentNotification(this)
-            Log.d(TAG, "상시 알림 재등록 완료")
-        }
-
-        refreshActiveNotifications()
-    }
-
-    fun refreshActiveNotifications() {
-        val notifications = activeNotificationsFromSystem()
-        Companion.currentNotifications = notifications
-            .filter { it.packageName != packageName }
-            .filter {
-                !it.notification.extras.getCharSequence("android.title").isNullOrBlank() ||
-                        !it.notification.extras.getCharSequence("android.text").isNullOrBlank()
+        if (sbn?.packageName == packageName) {
+            if (session != null && sbn.tag == null && sbn.id == NotificationManagerHelper.NOTIFICATION_ID) {
+                NotificationManagerHelper.showPersistentNotification(this)
             }
-            .map { sbn ->
-                val extras = sbn.notification.extras
-                NotificationData(
-                    key = sbn.key,
-                    packageName = sbn.packageName,
-                    title = extras.getCharSequence("android.title")?.toString(),
-                    content = extras.getCharSequence("android.text")?.toString(),
-                    receivedAt = sbn.postTime
-                )
-            }
-
-        /*
-
-        Log.d(TAG, "========== 활성 알림 목록 ==========")
-        Log.d(TAG, "전체 알림 개수: ${activeNotifications.size}")
-        currentNotifications.forEachIndexed { index, notification ->
-            Log.d(TAG, "---------- 알림 ${index + 1} ----------")
-            Log.d(TAG, "Key: ${notification.key}")
-            Log.d(TAG, "Package: ${notification.packageName}")
-            Log.d(TAG, "Title: ${notification.title}")
-            Log.d(TAG, "Content: ${notification.content}")
-            Log.d(TAG, "Received At: ${notification.receivedAt}")
+            return
         }
-        Log.d(TAG, "===================================")
-
-         */
+        refresh()
     }
 
-    fun activeNotificationsFromSystem(): Array<StatusBarNotification> {
-        return getActiveNotifications() ?: emptyArray()
+    private fun disconnect() {
+        session?.let(NotificationRepository::disconnect)
+        session = null
     }
 
-    fun isNotificationActive(key: String): Boolean {
-        return getActiveNotifications().any { notification ->
-            notification.key == key
+    private fun refresh() {
+        session?.let(NotificationRepository::refreshFrom)
+    }
+
+    private fun readActive(): List<NotificationData>? = try {
+        activeNotifications?.mapNotNull(::readNotification)
+    } catch (failure: RuntimeException) {
+        Log.w("NotiKeeper", "Could not read active notifications", failure)
+        null
+    }
+
+    private fun readNotification(notification: StatusBarNotification): NotificationData? {
+        if (notification.packageName == packageName) return null
+        return try {
+            val extras = notification.notification.extras
+            val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+            val content = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+            if (title.isNullOrBlank() && content.isNullOrBlank()) return null
+            NotificationData(notification.key, notification.packageName, title, content, notification.postTime)
+        } catch (failure: RuntimeException) {
+            Log.w("NotiKeeper", "Could not read a notification", failure)
+            null
         }
     }
 }

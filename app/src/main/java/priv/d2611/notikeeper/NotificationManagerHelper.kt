@@ -11,14 +11,30 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Build
+import android.Manifest
+import android.util.Log
+import androidx.core.content.ContextCompat
 import priv.d2611.notikeeper.model.NotificationData
 
 object NotificationManagerHelper {
 
     private const val CHANNEL_ID = "notikeeper_service"
     const val NOTIFICATION_ID = 1001
+    fun needsRuntimePermission(context: Context): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+
     // 활성 알림 목록 표시
     fun showPersistentNotification(context: Context) {
+        try {
+            postEntry(context)
+        } catch (failure: RuntimeException) {
+            Log.w("NotiKeeper", "Could not post entry notification", failure)
+        }
+    }
+
+    private fun postEntry(context: Context) {
         val manager = context.getSystemService(
             Context.NOTIFICATION_SERVICE
         ) as NotificationManager
@@ -35,6 +51,11 @@ object NotificationManagerHelper {
 
             manager.createNotificationChannel(channel)
         }
+
+        if (needsRuntimePermission(context) || !manager.areNotificationsEnabled() ||
+            manager.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE ||
+            manager.activeNotifications.any { it.id == NOTIFICATION_ID && it.tag == null }
+        ) return
 
         // 알림을 탭하면 MainActivity 실행
         val intent = Intent(context, MainActivity::class.java)
@@ -62,10 +83,19 @@ object NotificationManagerHelper {
     private const val SAVED_CHANNEL_ID = "notikeeper_saved"
     private const val SAVED_NOTIFICATION_ID = 2001
     //지정 알림 저장 (띄우기)
-    fun saveNotification(
+    fun saveNotification(context: Context, data: NotificationData): ArchiveStatus = try {
+        postSaved(context, data)
+    } catch (failure: SecurityException) {
+        ArchiveStatus.BLOCKED
+    } catch (failure: RuntimeException) {
+        Log.w("NotiKeeper", "Could not post saved notification", failure)
+        ArchiveStatus.FAILED
+    }
+
+    private fun postSaved(
         context: Context,
         data: NotificationData
-    ) {
+    ): ArchiveStatus {
         val manager = context.getSystemService(
             Context.NOTIFICATION_SERVICE
         ) as NotificationManager
@@ -91,6 +121,10 @@ object NotificationManagerHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        if (needsRuntimePermission(context) || !manager.areNotificationsEnabled() ||
+            manager.getNotificationChannel(SAVED_CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE
+        ) return ArchiveStatus.BLOCKED
+
         val title = data.title ?: "(제목 없음)"
         val content = data.content ?: "(내용 없음)"
 
@@ -114,9 +148,10 @@ object NotificationManagerHelper {
 
         // 원본 알림의 key를 tag로 사용해 알림별로 구분
         manager.notify(data.key, SAVED_NOTIFICATION_ID, notification)
+        return ArchiveStatus.POSTED
     }
     // 패키지명으로 실제 앱 이름 가져오기
-    private fun getAppName(context: Context, packageName: String): String {
+    fun getAppName(context: Context, packageName: String): String {
         return try {
             val applicationInfo = context.packageManager.getApplicationInfo(packageName, 0)
             context.packageManager.getApplicationLabel(applicationInfo).toString()

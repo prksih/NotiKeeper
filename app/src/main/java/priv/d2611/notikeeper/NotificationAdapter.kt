@@ -1,134 +1,62 @@
 package priv.d2611.notikeeper
 
-import android.content.pm.PackageManager
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.CheckBox
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
-import priv.d2611.notikeeper.model.NotificationData
 
 class NotificationAdapter(
-    private val selectedNotificationKeys: MutableSet<String>
-) : RecyclerView.Adapter<NotificationAdapter.NotificationViewHolder>() {
+    private val onToggle: (String) -> Unit
+) : ListAdapter<NotificationRow, NotificationAdapter.Holder>(Diff) {
 
-    private val notifications = mutableListOf<NotificationData>()
-
-    class NotificationViewHolder(itemView: View) :
-        RecyclerView.ViewHolder(itemView) {
-
-        val card: View = itemView.findViewById(R.id.notificationCard)
-        val appIcon: ImageView = itemView.findViewById(R.id.appIcon)
-        val appName: TextView = itemView.findViewById(R.id.appName)
-        val title: TextView = itemView.findViewById(R.id.notificationTitle)
-        val content: TextView = itemView.findViewById(R.id.notificationContent)
-        val checkBox: CheckBox =
-            itemView.findViewById(R.id.notificationCheckBox)
+    init {
+        stateRestorationPolicy = StateRestorationPolicy.PREVENT_WHEN_EMPTY
     }
 
-    override fun onCreateViewHolder(
-        parent: ViewGroup,
-        viewType: Int
-    ): NotificationViewHolder {
-
-        val view = LayoutInflater.from(parent.context)
-            .inflate(R.layout.item_notification, parent, false)
-
-        return NotificationViewHolder(view)
+    class Holder(view: View) : RecyclerView.ViewHolder(view) {
+        val card: View = view.findViewById(R.id.notificationCard)
+        val appIcon: ImageView = view.findViewById(R.id.appIcon)
+        val appName: TextView = view.findViewById(R.id.appName)
+        val title: TextView = view.findViewById(R.id.notificationTitle)
+        val content: TextView = view.findViewById(R.id.notificationContent)
+        val checkBox: CheckBox = view.findViewById(R.id.notificationCheckBox)
     }
 
-    override fun onBindViewHolder(
-        holder: NotificationViewHolder,
-        position: Int
-    ) {
-        val notification = notifications[position]
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder =
+        Holder(LayoutInflater.from(parent.context).inflate(R.layout.item_notification, parent, false))
+
+    override fun onBindViewHolder(holder: Holder, position: Int) {
+        val row = getItem(position)
+        val data = row.notification
         val context = holder.itemView.context
-        val isSelected = selectedNotificationKeys.contains(notification.key)
+        holder.appName.text = NotificationManagerHelper.getAppName(context, data.packageName)
+        holder.title.text = data.title ?: "(제목 없음)"
+        holder.content.text = data.content.orEmpty()
+        val icon = NotificationManagerHelper.getAppIconBitmap(context, data.packageName)
+        if (icon == null) holder.appIcon.setImageResource(android.R.drawable.sym_def_app_icon)
+        else holder.appIcon.setImageBitmap(icon)
 
-        // 앱 이름
-        holder.appName.text = getAppName(
-            context.packageManager,
-            notification.packageName
+        holder.checkBox.isChecked = row.selected
+        holder.card.setBackgroundResource(
+            if (row.selected) R.drawable.bg_notification_card_selected else R.drawable.bg_notification_card
         )
-
-        // 알림 제목 및 내용
-        holder.title.text = notification.title ?: "(제목 없음)"
-        holder.content.text = notification.content ?: ""
-
-        // 원본 앱 아이콘
-        val bitmap = NotificationManagerHelper.getAppIconBitmap(
-            context,
-            notification.packageName
-        )
-
-        if (bitmap != null) {
-            holder.appIcon.setImageBitmap(bitmap)
-        } else {
-            holder.appIcon.setImageResource(
-                android.R.drawable.sym_def_app_icon
-            )
+        holder.checkBox.setOnClickListener {
+            holder.checkBox.isChecked = row.selected
+            onToggle(data.key)
         }
-
-        // 기존 선택 상태 복원
-        holder.checkBox.setOnCheckedChangeListener(null)
-        holder.checkBox.isChecked = isSelected
-        updateCardBackground(holder.card, isSelected)
-
-        // 체크박스 선택 상태 변경
-        holder.checkBox.setOnCheckedChangeListener { _, checked ->
-            if (checked) {
-                selectedNotificationKeys.add(notification.key)
-            } else {
-                selectedNotificationKeys.remove(notification.key)
-            }
-
-            updateCardBackground(holder.card, checked)
-        }
-
-        // 카드 전체를 눌러도 선택 상태 변경
-        holder.card.setOnClickListener {
-            holder.checkBox.isChecked = !holder.checkBox.isChecked
-        }
+        holder.card.setOnClickListener { onToggle(data.key) }
     }
 
-    override fun getItemCount(): Int = notifications.size
+    private object Diff : DiffUtil.ItemCallback<NotificationRow>() {
+        override fun areItemsTheSame(oldItem: NotificationRow, newItem: NotificationRow): Boolean =
+            oldItem.notification.key == newItem.notification.key
 
-    // 알림 목록 갱신
-    fun submitNotifications(newNotifications: List<NotificationData>) {
-        notifications.clear()
-        notifications.addAll(newNotifications)
-        notifyDataSetChanged()
-    }
-
-    // 카드 선택 상태에 따른 배경 변경
-    private fun updateCardBackground(
-        card: View,
-        selected: Boolean
-    ) {
-        card.setBackgroundResource(
-            if (selected) {
-                R.drawable.bg_notification_card_selected
-            } else {
-                R.drawable.bg_notification_card
-            }
-        )
-    }
-
-    // 패키지명으로 앱 이름 조회
-    private fun getAppName(
-        packageManager: PackageManager,
-        packageName: String
-    ): String {
-        return try {
-            val applicationInfo =
-                packageManager.getApplicationInfo(packageName, 0)
-
-            packageManager.getApplicationLabel(applicationInfo).toString()
-
-        } catch (e: PackageManager.NameNotFoundException) {
-            packageName
-        }
+        override fun areContentsTheSame(oldItem: NotificationRow, newItem: NotificationRow): Boolean =
+            oldItem == newItem
     }
 }
